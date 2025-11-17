@@ -1,0 +1,81 @@
+name: Deploy to Plesk
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      
+      - name: Deploy to Plesk via SSH
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.PLESK_HOST }}
+          username: ${{ secrets.PLESK_USER }}
+          password: ${{ secrets.PLESK_PASSWORD }}
+          port: 22
+          script: |
+            # Crear directorio si no existe
+            mkdir -p /var/www/vhosts/scripts
+            cd /var/www/vhosts/scripts
+            
+            # Guardar backup del script anterior
+            if [ -f traccar_resumen_diario.py ]; then
+              cp traccar_resumen_diario.py traccar_resumen_diario.py.bak
+            fi
+      
+      - name: Copy script to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.PLESK_HOST }}
+          username: ${{ secrets.PLESK_USER }}
+          password: ${{ secrets.PLESK_PASSWORD }}
+          port: 22
+          source: "traccar_resumen_diario.py,requirements.txt"
+          target: "/var/www/vhosts/scripts/"
+          strip_components: 0
+      
+      - name: Setup script and cron
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.PLESK_HOST }}
+          username: ${{ secrets.PLESK_USER }}
+          password: ${{ secrets.PLESK_PASSWORD }}
+          port: 22
+          script: |
+            cd /var/www/vhosts/scripts
+            
+            # Instalar dependencias
+            pip3 install -r requirements.txt --user || python3 -m pip install -r requirements.txt --user
+            
+            # Dar permisos de ejecución
+            chmod +x traccar_resumen_diario.py
+            
+            # Crear log file si no existe
+            touch /var/log/traccar_cron.log
+            chmod 666 /var/log/traccar_cron.log
+            
+            # ===== CONFIGURAR CRON =====
+            # Eliminar cron jobs anteriores de traccar
+            crontab -l 2>/dev/null | grep -v "traccar_resumen_diario" > /tmp/crontab_temp || true
+            
+            # Agregar los 2 cron jobs: 13:00 UTC y 20:00 UTC
+            echo "0 13 * * * cd /var/www/vhosts/scripts && /usr/bin/python3 traccar_resumen_diario.py >> /var/log/traccar_cron.log 2>&1" >> /tmp/crontab_temp
+            echo "0 20 * * * cd /var/www/vhosts/scripts && /usr/bin/python3 traccar_resumen_diario.py >> /var/log/traccar_cron.log 2>&1" >> /tmp/crontab_temp
+            
+            # Instalar nuevo crontab
+            crontab /tmp/crontab_temp
+            rm /tmp/crontab_temp
+            
+            echo "✅ Deploy completado"
+            echo ""
+            echo "📋 Cron jobs configurados:"
+            crontab -l | grep traccar
+            echo ""
+            echo "🧪 Probando script..."
+            python3 traccar_resumen_diario.py
